@@ -30,7 +30,21 @@ exclude = ["CHANGELOG.md"]
 path = "docs/design.md"
 text = "seen, not paid"
 reason = "The difference between the two states is the point of the sentence."
+
+# A structural finding kept on purpose, by the name qc prints for it. Its
+# penalty stops counting in that file only.
+[[prose.allow]]
+path = "docs/deployment.md"
+finding = "bullet_density"
+reason = "A checklist to tick off before the first payment."
 ```
+
+An allowance names either `text` or `finding`. A finding is one of the
+patterns about a page's shape: `bullet_density`, `excessive_bullets`,
+`bold_bullet_list`, `bold_header_explanation`, `blockquote_density`,
+`colon_density`, `em_dash_density`, `horizontal_rules` or `monotonous_rhythm`.
+A word or a sentence (a stock word, a contrast pair, a triad) is allowed only by
+its text.
 
 Then add a job to the repository's CI.
 
@@ -39,7 +53,7 @@ Then add a job to the repository's CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: deadhop/qc@v0.1.0
+      - uses: deadhop/qc@v0.2.0
 ```
 
 The action builds qc with the runner's Rust toolchain on its first run and
@@ -50,7 +64,7 @@ reading Markdown, so each repository moves to it in its own pull request.
 ## Running it locally
 
 ```sh
-cargo install --locked --git https://github.com/deadhop/qc --tag v0.1.0
+cargo install --locked --git https://github.com/deadhop/qc --tag v0.2.0
 qc prose            # the gate, as CI runs it
 qc prose --all      # the same, listing every file
 qc prose README.md  # every finding in one file, without the gate
@@ -80,9 +94,10 @@ slop-guard's own formula to the totals, so a long page weighs more than a short
 one and a single finding in a 60-word file cannot sink a repository. The file
 floor catches the opposite case of one bad page hidden in a large repository.
 
-slop-guard is pinned to an exact version. A finding qc keeps on purpose goes in
-`[[prose.allow]]` with its reason, where a reviewer can read it, and the rules
-themselves are never switched off.
+slop-guard is pinned to an exact version. A finding kept on purpose goes in
+`[[prose.allow]]` with its reason, where a reviewer can read it. An allowance
+covers one text or one page-level pattern in one file, and no rule is switched
+off for a whole repository.
 
 ## Development
 

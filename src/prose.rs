@@ -30,14 +30,44 @@ pub struct Config {
     pub allow: Vec<Allow>,
 }
 
-/// One accepted finding: `text` is removed from `path` before scoring.
+/// One accepted finding in `path`, with the reason it stays. Exactly one of:
+/// `text`, removed from the file before scoring; or `finding`, one of the
+/// page-level patterns in [`PAGE_FINDINGS`], which stops counting in that file.
+/// Findings about words and sentences are allowed only by their text.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allow {
     pub path: String,
-    pub text: String,
+    pub text: Option<String>,
+    pub finding: Option<String>,
     pub reason: String,
 }
+
+impl Allow {
+    fn label(&self) -> String {
+        match (&self.text, &self.finding) {
+            (Some(t), _) => format!("text {t:?}"),
+            (_, Some(f)) => format!("finding {f:?}"),
+            _ => "an entry".into(),
+        }
+    }
+}
+
+/// The findings `[[prose.allow]]` may name: patterns about a whole page's
+/// shape, reported by slop-guard under these names. Each adds its own penalty
+/// to the weighted sum (none is weighed by concentration), so taking one out is
+/// exact.
+pub const PAGE_FINDINGS: &[&str] = &[
+    "blockquote_density",
+    "bold_bullet_list",
+    "bold_header_explanation",
+    "bullet_density",
+    "colon_density",
+    "em_dash_density",
+    "excessive_bullets",
+    "horizontal_rules",
+    "monotonous_rhythm",
+];
 
 fn default_include() -> Vec<String> {
     vec!["**/*.md".into()]
@@ -70,20 +100,39 @@ impl FileScore {
 
 /// Scores one file's text, after [`markdown::prose`] and the allowed findings.
 pub fn score_text(path: &str, source: &str, allow: &[&Allow]) -> (FileScore, Vec<String>) {
+    let hp = Hyperparameters::default();
     let mut text = markdown::prose(source);
     let mut stale = Vec::new();
-    for a in allow {
-        if text.contains(&a.text) {
-            text = text.replace(&a.text, "");
+    for t in allow.iter().filter_map(|a| a.text.as_ref()) {
+        if text.contains(t.as_str()) {
+            text = text.replace(t.as_str(), "");
         } else {
             stale.push(format!(
-                "{path}: allowed text not found (remove it from qc.toml): {:?}",
-                a.text
+                "{path}: allowed text not found (remove it from qc.toml): {t:?}"
             ));
         }
     }
-    let result = slop_guard::analyze_with_config(&text, &Hyperparameters::default());
-    (FileScore::of(path, result), stale)
+    let mut score = FileScore::of(path, slop_guard::analyze_with_config(&text, &hp));
+    for f in allow.iter().filter_map(|a| a.finding.as_ref()) {
+        let hit = |v: &Violation| PAGE_FINDINGS.contains(&f.as_str()) && &v.match_text == f;
+        let before = score.violations.len();
+        let removed: f64 = score
+            .violations
+            .iter()
+            .filter(|v| hit(v))
+            .map(|v| v.penalty.unsigned_abs() as f64)
+            .sum();
+        score.violations.retain(|v| !hit(v));
+        if score.violations.len() == before {
+            stale.push(format!(
+                "{path}: allowed finding not found (remove it from qc.toml): {f:?}"
+            ));
+            continue;
+        }
+        score.weighted_sum = (score.weighted_sum - removed).max(0.0);
+        score.score = pooled(std::slice::from_ref(&score));
+    }
+    (score, stale)
 }
 
 /// The score of all files read as one text: slop-guard's own formula, applied
@@ -133,8 +182,24 @@ pub fn load_config(root: &Path) -> Result<Config, String> {
     })?;
     let file: File = toml::from_str(&text).map_err(|e| format!("qc.toml: {e}"))?;
     let config = file.prose.ok_or("qc.toml: no [prose] table")?;
-    if let Some(a) = config.allow.iter().find(|a| a.reason.trim().is_empty()) {
-        return Err(format!("qc.toml: allowed text {:?} needs a reason", a.text));
+    for a in &config.allow {
+        if a.text.is_some() == a.finding.is_some() {
+            return Err(format!(
+                "qc.toml: each [[prose.allow]] in {} needs exactly one of text or finding",
+                a.path
+            ));
+        }
+        if a.reason.trim().is_empty() {
+            return Err(format!("qc.toml: allowed {} needs a reason", a.label()));
+        }
+        if let Some(f) = &a.finding {
+            if !PAGE_FINDINGS.contains(&f.as_str()) {
+                return Err(format!(
+                    "qc.toml: finding {f:?} is not one of {}; allow a word or sentence by its text",
+                    PAGE_FINDINGS.join(", ")
+                ));
+            }
+        }
     }
     Ok(config)
 }
@@ -173,12 +238,14 @@ mod tests {
     fn allowed_text_is_removed_and_stale_entries_reported() {
         let allow = Allow {
             path: "a.md".into(),
-            text: "seen, not paid".into(),
+            text: Some("seen, not paid".into()),
+            finding: None,
             reason: "the distinction is the point".into(),
         };
         let gone = Allow {
             path: "a.md".into(),
-            text: "no longer here".into(),
+            text: Some("no longer here".into()),
+            finding: None,
             reason: "r".into(),
         };
         let (score, stale) = score_text(
@@ -188,6 +255,66 @@ mod tests {
         );
         assert!(score.violations.iter().all(|v| v.rule != "contrast_pair"));
         assert_eq!(stale.len(), 1);
+    }
+
+    #[test]
+    fn allowed_finding_is_taken_out_of_the_score() {
+        let list: String = (0..12)
+            .map(|i| format!("- [ ] item number {i} is checked before launch\n"))
+            .collect();
+        let md = format!("A checklist for the first payment, read top to bottom.\n\n{list}");
+        let (plain, _) = score_text("a.md", &md, &[]);
+        assert!(plain
+            .violations
+            .iter()
+            .any(|v| v.match_text == "bullet_density"));
+        let allow = Allow {
+            path: "a.md".into(),
+            text: None,
+            finding: Some("bullet_density".into()),
+            reason: "a checklist".into(),
+        };
+        let (allowed, stale) = score_text("a.md", &md, &[&allow]);
+        assert!(stale.is_empty());
+        assert!(allowed
+            .violations
+            .iter()
+            .all(|v| v.match_text != "bullet_density"));
+        assert!(allowed.score > plain.score);
+        // The same text without the finding scores what slop-guard gives it.
+        let rest: f64 = allowed
+            .violations
+            .iter()
+            .map(|v| v.penalty.unsigned_abs() as f64)
+            .sum();
+        assert!((allowed.weighted_sum - rest).abs() < 0.01);
+    }
+
+    #[test]
+    fn page_findings_carry_no_concentration_weight() {
+        let hp = Hyperparameters::default();
+        for f in PAGE_FINDINGS {
+            assert!(!hp.claude_categories.iter().any(|c| c.starts_with(f)));
+        }
+    }
+
+    #[test]
+    fn only_page_findings_can_be_allowed_by_name() {
+        let dir = std::env::temp_dir().join(format!("qc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |finding: &str| {
+            std::fs::write(
+                dir.join("qc.toml"),
+                format!("[prose]\nmin_score = 0\n[[prose.allow]]\npath = \"a.md\"\nfinding = \"{finding}\"\nreason = \"r\"\n"),
+            )
+            .unwrap();
+        };
+        write("structural");
+        assert!(load_config(&dir).is_err());
+        write("contrast_pair");
+        assert!(load_config(&dir).is_err());
+        write("bullet_density");
+        assert!(load_config(&dir).is_ok());
     }
 
     #[test]
