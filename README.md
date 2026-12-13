@@ -94,9 +94,10 @@ slop-guard's own formula to the totals, so a long page weighs more than a short
 one and a single finding in a 60-word file cannot sink a repository. The file
 floor catches the opposite case of one bad page hidden in a large repository.
 
-slop-guard is pinned to an exact version. A finding qc keeps on purpose goes in
-`[[prose.allow]]` with its reason, where a reviewer can read it, and the rules
-themselves are never switched off.
+slop-guard is pinned to an exact version. A finding kept on purpose goes in
+`[[prose.allow]]` with its reason, where a reviewer can read it. An allowance
+covers one text or one page-level pattern in one file, and no rule is switched
+off for a whole repository.
 
 ## Development
 
