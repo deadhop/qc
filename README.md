@@ -30,7 +30,18 @@ exclude = ["CHANGELOG.md"]
 path = "docs/design.md"
 text = "seen, not paid"
 reason = "The difference between the two states is the point of the sentence."
+
+# A structural finding kept on purpose, by the name qc prints for it. Its
+# penalty stops counting in that file only.
+[[prose.allow]]
+path = "docs/deployment.md"
+finding = "bullet_density"
+reason = "A checklist to tick off before the first payment."
 ```
+
+An allowance names either `text` or `finding`. Contrast pairs, pithy fragments
+and setup–resolution flips weigh more when a page repeats them, so they can only
+be allowed by their text.
 
 Then add a job to the repository's CI.
 
@@ -39,7 +50,7 @@ Then add a job to the repository's CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: deadhop/qc@v0.1.0
+      - uses: deadhop/qc@v0.2.0
 ```
 
 The action builds qc with the runner's Rust toolchain on its first run and
@@ -50,7 +61,7 @@ reading Markdown, so each repository moves to it in its own pull request.
 ## Running it locally
 
 ```sh
-cargo install --locked --git https://github.com/deadhop/qc --tag v0.1.0
+cargo install --locked --git https://github.com/deadhop/qc --tag v0.2.0
 qc prose            # the gate, as CI runs it
 qc prose --all      # the same, listing every file
 qc prose README.md  # every finding in one file, without the gate
