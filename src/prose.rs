@@ -31,11 +31,9 @@ pub struct Config {
 }
 
 /// One accepted finding in `path`, with the reason it stays. Exactly one of:
-/// `text`, removed from the file before scoring; or `finding`, the name of a
-/// slop-guard rule or structural pattern (`bullet_density`), whose findings
-/// in that file stop counting. `finding` cannot name the categories
-/// slop-guard weighs by concentration (contrast pairs and the like): allow
-/// those by their text.
+/// `text`, removed from the file before scoring; or `finding`, one of the
+/// page-level patterns in [`PAGE_FINDINGS`], which stops counting in that file.
+/// Findings about words and sentences are allowed only by their text.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allow {
@@ -55,13 +53,21 @@ impl Allow {
     }
 }
 
-/// Whether slop-guard weighs this rule by concentration, so that removing one
-/// finding changes the weight of the others.
-fn concentrated(rule: &str, hp: &Hyperparameters) -> bool {
-    hp.claude_categories
-        .iter()
-        .any(|c| c == rule || *c == format!("{rule}s"))
-}
+/// The findings `[[prose.allow]]` may name: patterns about a whole page's
+/// shape, reported by slop-guard under these names. Each adds its own penalty
+/// to the weighted sum (none is weighed by concentration), so taking one out is
+/// exact.
+pub const PAGE_FINDINGS: &[&str] = &[
+    "blockquote_density",
+    "bold_bullet_list",
+    "bold_header_explanation",
+    "bullet_density",
+    "colon_density",
+    "em_dash_density",
+    "excessive_bullets",
+    "horizontal_rules",
+    "monotonous_rhythm",
+];
 
 fn default_include() -> Vec<String> {
     vec!["**/*.md".into()]
@@ -108,19 +114,15 @@ pub fn score_text(path: &str, source: &str, allow: &[&Allow]) -> (FileScore, Vec
     }
     let mut score = FileScore::of(path, slop_guard::analyze_with_config(&text, &hp));
     for f in allow.iter().filter_map(|a| a.finding.as_ref()) {
-        let hit = |v: &Violation| &v.rule == f || &v.match_text == f;
+        let hit = |v: &Violation| PAGE_FINDINGS.contains(&f.as_str()) && &v.match_text == f;
         let before = score.violations.len();
-        // Outside the concentration categories each finding adds its own
-        // penalty to the weighted sum, so taking it out is exact.
         let removed: f64 = score
             .violations
             .iter()
-            .filter(|v| hit(v) && !concentrated(&v.rule, &hp))
+            .filter(|v| hit(v))
             .map(|v| v.penalty.unsigned_abs() as f64)
             .sum();
-        score
-            .violations
-            .retain(|v| !(hit(v) && !concentrated(&v.rule, &hp)));
+        score.violations.retain(|v| !hit(v));
         if score.violations.len() == before {
             stale.push(format!(
                 "{path}: allowed finding not found (remove it from qc.toml): {f:?}"
@@ -180,7 +182,6 @@ pub fn load_config(root: &Path) -> Result<Config, String> {
     })?;
     let file: File = toml::from_str(&text).map_err(|e| format!("qc.toml: {e}"))?;
     let config = file.prose.ok_or("qc.toml: no [prose] table")?;
-    let hp = Hyperparameters::default();
     for a in &config.allow {
         if a.text.is_some() == a.finding.is_some() {
             return Err(format!(
@@ -192,9 +193,10 @@ pub fn load_config(root: &Path) -> Result<Config, String> {
             return Err(format!("qc.toml: allowed {} needs a reason", a.label()));
         }
         if let Some(f) = &a.finding {
-            if concentrated(f, &hp) {
+            if !PAGE_FINDINGS.contains(&f.as_str()) {
                 return Err(format!(
-                    "qc.toml: {f:?} cannot be allowed as a finding; allow its text instead"
+                    "qc.toml: finding {f:?} is not one of {}; allow a word or sentence by its text",
+                    PAGE_FINDINGS.join(", ")
                 ));
             }
         }
@@ -289,10 +291,30 @@ mod tests {
     }
 
     #[test]
-    fn concentrated_rules_are_not_allowed_by_name() {
+    fn page_findings_carry_no_concentration_weight() {
         let hp = Hyperparameters::default();
-        assert!(concentrated("contrast_pair", &hp));
-        assert!(!concentrated("structural", &hp));
+        for f in PAGE_FINDINGS {
+            assert!(!hp.claude_categories.iter().any(|c| c.starts_with(f)));
+        }
+    }
+
+    #[test]
+    fn only_page_findings_can_be_allowed_by_name() {
+        let dir = std::env::temp_dir().join(format!("qc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |finding: &str| {
+            std::fs::write(
+                dir.join("qc.toml"),
+                format!("[prose]\nmin_score = 0\n[[prose.allow]]\npath = \"a.md\"\nfinding = \"{finding}\"\nreason = \"r\"\n"),
+            )
+            .unwrap();
+        };
+        write("structural");
+        assert!(load_config(&dir).is_err());
+        write("contrast_pair");
+        assert!(load_config(&dir).is_err());
+        write("bullet_density");
+        assert!(load_config(&dir).is_ok());
     }
 
     #[test]

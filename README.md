@@ -39,9 +39,12 @@ finding = "bullet_density"
 reason = "A checklist to tick off before the first payment."
 ```
 
-An allowance names either `text` or `finding`. Contrast pairs, pithy fragments
-and setup–resolution flips weigh more when a page repeats them, so they can only
-be allowed by their text.
+An allowance names either `text` or `finding`. A finding is one of the
+patterns about a page's shape: `bullet_density`, `excessive_bullets`,
+`bold_bullet_list`, `bold_header_explanation`, `blockquote_density`,
+`colon_density`, `em_dash_density`, `horizontal_rules` or `monotonous_rhythm`.
+A word or a sentence (a stock word, a contrast pair, a triad) is allowed only by
+its text.
 
 Then add a job to the repository's CI.
 
